@@ -205,16 +205,17 @@ class Bot:
         os.replace(tmp, self.state_dir / 'status.json')
 
     def run(self):
-        log.info('starting: instrument=%s state=%s orders_enabled=%s',
-                 self.instrument, self.state_dir, os.environ.get('OANDA_PAPER_ORDERS_ENABLED'))
+        interval = int(os.environ.get('FX_LOOP_SECONDS', '15'))
+        log.info('starting: instrument=%s state=%s interval=%ss orders_enabled=%s',
+                 self.instrument, self.state_dir, interval, os.environ.get('OANDA_PAPER_ORDERS_ENABLED'))
         while True:
             try:
                 self.cycle()
             except Exception:
                 log.exception('cycle failed')
-            # Align to the next minute boundary plus a small buffer for candle completion.
+            # Align to the next interval boundary plus a small buffer for candle completion.
             now = time.time()
-            time.sleep(60 - now % 60 + 2)
+            time.sleep(interval - now % interval + 2)
 
 
 if __name__ == '__main__':
