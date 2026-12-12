@@ -1,0 +1,10 @@
+.env
+__pycache__/
+archives/
+
+archives/
+*.sqlite
+*.sqlite-*
+report*.json
+__pycache__/
+.venv/
