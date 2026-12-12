@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""One-shot status report for all three trading bots on this server.
+"""One-shot status report for all trading bots on this server.
 
 Reads each bot's local read-only dashboard API (no auth needed on 127.0.0.1)
-plus systemd unit states. Prints a table: status, equity, daily P&L, total
-P&L, open/closed trades, win rate. Stdlib only.
+or local state files, plus systemd unit states. Prints a table: status,
+equity, daily P&L, total P&L, open/closed trades, win rate. Stdlib only.
 
   bot #1  alps       127.0.0.1:8787  (Alpaca options paper)
   bot #2  oracle-rh  127.0.0.1:8788  (Robinhood data, local paper fills)
   bot #3  oracle-fx  127.0.0.1:8789  (OANDA FX practice)
+  bot #4  dt-orb     cron + sqlite   (SPY ORB options, Alpaca paper)
 """
 import json
 import subprocess
@@ -102,13 +103,70 @@ def oracle_fx():
     }
 
 
+def dt():
+    """SPY ORB options paper trader (cron-driven, not systemd).
+
+    Equity and P&L come from Alpaca paper-account snapshots in the local
+    evidence DB; the public dt dashboard intentionally omits monetary P&L.
+    """
+    import sqlite3
+    from datetime import datetime, timezone
+    root = '/var/www/dt.lasgidi.ng'
+    out = {'name': 'dt-orb #4', 'services': []}
+    try:
+        db = sqlite3.connect(f'file:{root}/data/forward_evidence.sqlite?mode=ro', uri=True)
+        latest = json.loads(db.execute(
+            "SELECT payload_json FROM evidence WHERE kind='account_snapshot' ORDER BY observed_at DESC LIMIT 1").fetchone()[0])
+        first = json.loads(db.execute(
+            "SELECT payload_json FROM evidence WHERE kind='account_snapshot' ORDER BY observed_at ASC LIMIT 1").fetchone()[0])
+        last_run = db.execute("SELECT MAX(observed_at) FROM evidence").fetchone()[0]
+        db.close()
+    except Exception as e:
+        return {'name': 'dt-orb #4', 'error': f'{type(e).__name__}: {e}', 'services': []}
+    equity = float(latest['equity'])
+    out.update({
+        'equity': equity,
+        'day_pnl': equity - float(latest['last_equity']),
+        'total_pnl': equity - float(first['last_equity']),
+        'open': len(latest.get('positions', [])),
+        'win': '—',  # monetary outcomes are kept private by dt's protocol
+    })
+    notes = []
+    try:
+        dash = json.load(open(f'{root}/results/dashboard_data.json'))
+        gate = dash['daily']['latest'].get('gate', {})
+        out['closed'] = gate.get('entry_fills')
+        notes.append(f"gate={gate.get('promotion', '?')}")
+        health = dash['daily']['latest'].get('health', {})
+        if not all(health.values()):
+            notes.append('HEALTH: ' + ','.join(k for k, v in health.items() if not v))
+    except Exception:
+        out['closed'] = None
+    # Cron freshness: only alarming when stale during US market hours (13-21 UTC Mon-Fri).
+    age_min = (datetime.now(timezone.utc) - datetime.fromisoformat(last_run)).total_seconds() / 60
+    now = datetime.now(timezone.utc)
+    in_window = now.weekday() < 5 and 13 <= now.hour < 21
+    if in_window and age_min > 5:
+        out['cron_stale'] = True
+    notes.append(f'last_run={age_min:.0f}m ago' if age_min < 90 else f'last_run={age_min / 60:.1f}h ago')
+    out['notes'] = ' '.join(notes)
+    return out
+
+
 def main():
-    bots = [alps(), oracle_rh(), oracle_fx()]
+    bots = [alps(), oracle_rh(), oracle_fx(), dt()]
     cols = ['bot', 'status', 'equity', 'day P&L', 'total P&L', 'open', 'closed', 'win%', 'notes']
     rows = []
     for b in bots:
         svc_bad = [f'{n}={s}' for n, s in b['services'] if s != 'active']
-        status = 'DOWN: ' + ','.join(svc_bad) if svc_bad else 'running'
+        if svc_bad:
+            status = 'DOWN: ' + ','.join(svc_bad)
+        elif b.get('cron_stale'):
+            status = 'STALE CRON'
+        elif not b['services']:
+            status = 'cron'
+        else:
+            status = 'running'
         if 'error' in b:
             rows.append([b['name'], status, '—', '—', '—', '—', '—', '—', 'api: ' + b['error']])
         else:
