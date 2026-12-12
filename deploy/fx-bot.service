@@ -1,0 +1,21 @@
+[Unit]
+Description=Oracle FX practice bot (#3)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fxbot
+Group=fxbot
+WorkingDirectory=/var/www/fx
+EnvironmentFile=/var/www/fx/.env
+ExecStart=/var/www/fx/venv/bin/python -u bot.py
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/www/fx/state
+
+[Install]
+WantedBy=multi-user.target

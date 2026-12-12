@@ -1,0 +1,20 @@
+[Unit]
+Description=Oracle FX bot #3 dashboard (read-only Flask + waitress on 127.0.0.1:8789)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fxbot
+Group=fxbot
+WorkingDirectory=/var/www/fx
+EnvironmentFile=/var/www/fx/.env
+ExecStart=/var/www/fx/venv/bin/python -u dashboard.py
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
