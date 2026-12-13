@@ -1,6 +1,8 @@
 """Offline research replay; underlying-price proxy, not broker fills."""
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from math import isfinite
+from fx_simulation import stressed_quote
 from mean_reversion_research import signals
 
 @dataclass(frozen=True)
@@ -10,6 +12,105 @@ class Bar:
     high: float
     low: float
     close: float
+
+@dataclass(frozen=True)
+class Quote:
+    timestamp: datetime
+    bid: float
+    ask: float
+
+
+def replay_quotes(bars, quotes, strategy, *, units, commission=0.0,
+                  spread_multiplier=1.0, slippage=0.0, max_delay_seconds=5):
+    """Replay long, fixed-unit FX trades in the pair's quote currency.
+
+    Bars are completed one-minute mid candles, timestamped at their open.
+    Quotes must be from the same instrument. Missing execution windows are
+    recorded explicitly, and outstanding inventory is reported separately.
+    """
+    if strategy not in ("williams", "triple", "combined"):
+        raise ValueError("unknown strategy")
+    if type(units) is not int or units <= 0:
+        raise ValueError("units must be a positive integer")
+    if not all(isfinite(x) and x >= 0 for x in
+               (commission, slippage, spread_multiplier, max_delay_seconds)):
+        raise ValueError("invalid execution costs or delay")
+    if spread_multiplier < 1 or max_delay_seconds >= 60:
+        raise ValueError("invalid spread multiplier or delay")
+
+    def utc(timestamp):
+        if not isinstance(timestamp, datetime) or timestamp.utcoffset() is None:
+            raise ValueError("timestamps must be timezone-aware datetimes")
+        return timestamp.astimezone(timezone.utc)
+
+    bars = list(bars)
+    times = [utc(b.timestamp) for b in bars]
+    if any(t.second or t.microsecond for t in times):
+        raise ValueError("bar timestamps must align to minute boundaries")
+    if any(a >= b for a, b in zip(times, times[1:])):
+        raise ValueError("bars must be strictly increasing")
+    priced_quotes = []
+    for q in quotes:
+        timestamp = utc(q.timestamp)
+        if priced_quotes and timestamp <= priced_quotes[-1][0]:
+            raise ValueError("quotes must be strictly increasing")
+        if not isfinite(q.bid) or not isfinite(q.ask):
+            raise ValueError("nonfinite quote")
+        bid, ask = stressed_quote(q.bid, q.ask, spread_multiplier, slippage)
+        if not isfinite(bid) or not isfinite(ask):
+            raise ValueError("nonfinite execution price")
+        priced_quotes.append((timestamp, bid, ask))
+
+    high, low, close = [], [], []
+    trades, unresolved = [], []
+    position = None
+    quote_index = 0
+    minute = timedelta(minutes=1)
+    delay = timedelta(seconds=max_delay_seconds)
+    for index, (timestamp, bar) in enumerate(zip(times, bars)):
+        if not all(isfinite(x) and x > 0 for x in (bar.open, bar.high, bar.low, bar.close)):
+            raise ValueError("invalid OHLC")
+        if not bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close) <= bar.high:
+            raise ValueError("invalid OHLC")
+        if index and timestamp - times[index - 1] != minute:
+            high.clear()
+            low.clear()
+            close.clear()
+        high.append(bar.high)
+        low.append(bar.low)
+        close.append(bar.close)
+        decision = timestamp + minute
+        flags = signals(high, low, close)
+        if position is None:
+            triggered = (flags["williams_entry"] and flags["triple_entry"]
+                         if strategy == "combined" else flags[strategy + "_entry"])
+        else:
+            triggered = (flags["williams_exit"] or flags["triple_exit"]
+                         if strategy == "combined" else flags[strategy + "_exit"])
+        if not triggered:
+            continue
+
+        while quote_index < len(priced_quotes) and priced_quotes[quote_index][0] < decision:
+            quote_index += 1
+        if (quote_index == len(priced_quotes) or
+                priced_quotes[quote_index][0] > decision + delay):
+            unresolved.append({"decision": decision.isoformat(),
+                               "side": "buy" if position is None else "sell"})
+            continue
+
+        execution, bid, ask = priced_quotes[quote_index]
+        if position is None:
+            position = {"entry": execution.isoformat(), "entry_price": ask, "units": units}
+        else:
+            trades.append({**position, "exit": execution.isoformat(), "exit_price": bid,
+                           "net": units * (bid - position["entry_price"]) - 2 * commission})
+            position = None
+
+    return {"strategy": strategy, "trades": trades, "unresolved": unresolved,
+            "open_position": position, "net": sum(trade["net"] for trade in trades),
+            "evidence": "historical_bid_ask", "pnl_basis": "quote_currency",
+            "promotion": "BLOCK"}
+
 
 def replay(bars, strategy, bps=5, fee=1, notional=5000):
     if strategy not in ("williams", "triple", "combined"):
