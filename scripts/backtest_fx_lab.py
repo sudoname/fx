@@ -101,8 +101,15 @@ def main():
     reports = []
     start, k = t0, 0
     while start + DAY < t1:
+        done = a.out / f'cohort_{k:02d}.json'
+        if done.exists():  # resume: completed cohorts keep their reports
+            reports.append(json.loads(done.read_text()))
+            start += COHORT
+            k += 1
+            continue
         began = time.time()
         path = a.out / f'cohort_{k:02d}.sqlite'
+        path.unlink(missing_ok=True)  # partial run from a previous attempt
         lab = Lab(path)
         bad_total = 0
         for pair in a.pairs:
@@ -120,6 +127,7 @@ def main():
         (a.out / f'cohort_{k:02d}.json').write_text(
             json.dumps(report, sort_keys=True))
         reports.append(report)
+        path.unlink()  # ~3 GB per cohort; the JSON report is the artifact
         print(f'cohort {k:02d} done in {time.time() - began:.0f}s'
               + (f', {bad_total} invalid bars' if bad_total else ''), flush=True)
         start += COHORT
