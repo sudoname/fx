@@ -14,6 +14,7 @@ import os
 import re
 import statistics
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -60,6 +61,10 @@ class Bot:
         self.horizon = int(os.environ.get('FX_HORIZON_MINUTES', '15'))
         self.lookback = int(os.environ.get('FX_LOOKBACK', '20'))
         self.extra_cost = float(os.environ.get('FX_EXTRA_COST', '0.00005'))
+        # Assumed edge as a fraction of stop distance. At the historical 0.1
+        # default the 5-pip stop floor made expected_net = -spread in calm
+        # markets, so the bot could never trade outside volatility spikes.
+        self.edge_fraction = float(os.environ.get('FX_EDGE_FRACTION', '0.25'))
         self.state_dir = Path(os.environ.get('FX_STATE_DIR', '.')).resolve()
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.kill_file = self.state_dir / 'KILL'
@@ -130,7 +135,7 @@ class Bot:
         stop_distance = max(5 * pip, 3 * sigma)
         # Conservative heuristic: assume a small edge fraction of the stop distance,
         # net of spread and assumed costs. Abstain unless positive.
-        expected_net = 0.1 * stop_distance - (ask - bid) - self.extra_cost
+        expected_net = self.edge_fraction * stop_distance - (ask - bid) - self.extra_cost
         if expected_net <= 0:
             return None, 'NO_POSITIVE_EV'
         event_id = f'{self.instrument}-{bars[-1].time.strftime("%Y%m%dT%H%M")}'
@@ -211,6 +216,14 @@ class Bot:
         while True:
             try:
                 self.cycle()
+            except urllib.error.HTTPError as e:
+                # Transient broker-side errors (e.g. practice-API 504s) are
+                # expected occasionally; the next cycle retries. Keep the log
+                # at one warning line instead of a full traceback.
+                if 500 <= e.code < 600:
+                    log.warning('cycle skipped: broker %s %s', e.code, e.reason)
+                else:
+                    log.exception('cycle failed')
             except Exception:
                 log.exception('cycle failed')
             # Align to the next interval boundary plus a small buffer for candle completion.

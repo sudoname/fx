@@ -40,20 +40,31 @@ def money(x):
 
 
 def alps():
-    d = fetch('http://127.0.0.1:8787/api/daily')
-    if '_error' in d:
-        return {'name': 'alps #1', 'error': d['_error'], 'services': services('alps-bot', 'alps-scheduler', 'alps-dashboard')}
-    a = d.get('account', {})
+    # /api/daily is the legacy spread-trade report and is always empty for the
+    # single-leg scheduler; the single-leg endpoints read the live stores
+    # (active_trades.json / trading_history.json / episodes.db).
+    k = fetch('http://127.0.0.1:8787/api/single-leg/kpis')
+    if '_error' in k:
+        return {'name': 'alps #1', 'error': k['_error'], 'services': services('alps-bot', 'alps-scheduler', 'alps-dashboard')}
+    p = fetch('http://127.0.0.1:8787/api/single-leg/positions')
+    open_pl = sum(x.get('unrealized_pl') or 0 for x in p.get('positions', [])) if '_error' not in p else None
+    notes = []
+    if isinstance(k.get('profit_factor'), (int, float)):
+        notes.append(f"pf={k['profit_factor']:.2f}")
+    if isinstance(k.get('sharpe_ratio'), (int, float)):
+        notes.append(f"sharpe={k['sharpe_ratio']:.2f}")
+    if isinstance(open_pl, (int, float)) and k.get('open_positions'):
+        notes.append(f"open_pl={open_pl:+,.2f}")
     return {
         'name': 'alps #1',
         'services': services('alps-bot', 'alps-scheduler', 'alps-dashboard'),
         'equity': None,
-        'day_pnl': (a.get('closed_pnl') or 0) + (a.get('open_pnl') or 0),
-        'total_pnl': a.get('total_pnl'),
-        'open': a.get('open_positions'),
-        'closed': a.get('total_trades'),
-        'win': f"{a.get('win_rate', 0):.0f}%" if a.get('total_trades') else '—',
-        'notes': f"confidence={d.get('confidence')}" if d.get('confidence') else '',
+        'day_pnl': k.get('today_realized'),
+        'total_pnl': k.get('realized_total'),
+        'open': k.get('open_positions'),
+        'closed': k.get('closed_trades'),
+        'win': win_rate(k.get('wins', 0), k.get('closed_trades', 0)),
+        'notes': ' '.join(notes),
     }
 
 
