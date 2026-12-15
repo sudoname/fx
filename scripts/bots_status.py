@@ -9,9 +9,11 @@ equity, daily P&L, total P&L, open/closed trades, win rate. Stdlib only.
   bot #2  oracle-rh  127.0.0.1:8788  (Robinhood data, local paper fills)
   bot #3  oracle-fx  127.0.0.1:8789  (OANDA FX practice)
   bot #4  dt-orb     cron + sqlite   (SPY ORB options, Alpaca paper)
+  lab     fx-lab     report.json     (FX forward lab, shadow only, no orders)
 """
 import json
 import subprocess
+import time
 import urllib.request
 
 
@@ -164,8 +166,62 @@ def dt():
     return out
 
 
+def fx_lab():
+    """FX forward lab: shadow strategy cohorts, no orders (see docs/FX_LAB.md).
+
+    Reads the report.json the collector publishes every 15 minutes. Shows
+    cohort progress, data quality and feed freshness — there is no money
+    here by design, so the P&L columns stay empty.
+    """
+    out = {'name': 'fx-lab', 'services': services('fx-lab')}
+    try:
+        with open('/var/lib/fx-lab/data/dashboard/report.json') as f:
+            r = json.load(f)
+    except Exception as e:
+        out['error'] = f'{type(e).__name__}: {e}'
+        return out
+
+    def lab_phase(days):
+        return ('train' if days < 14 else 'validation' if days < 28
+                else 'holdout' if days < 56 else 'closed')
+
+    pairs = {}
+    for c in r.get('cohorts', []):
+        p = pairs.setdefault(c['pair'], {'last': 0, 'start': None, 'decisions': 0,
+                                         'gaps': 0, 'unresolved': 0})
+        p['last'] = max(p['last'], c.get('last', 0))
+        p['start'] = p['start'] if p['start'] is not None else c.get('start')
+        p['decisions'] += c.get('decisions') or 0
+        p['gaps'] += c.get('gaps') or 0
+        p['unresolved'] += c.get('unresolved') or 0
+    phases = {}
+    for p in pairs.values():
+        if p['start'] is not None:
+            k = lab_phase((p['last'] - p['start']) / 86400)
+            phases[k] = phases.get(k, 0) + 1
+    notes = [f'{len(pairs)} pairs', ' '.join(f'{k}={v}' for k, v in phases.items())]
+    gaps = sum(p['gaps'] for p in pairs.values())
+    unresolved = sum(p['unresolved'] for p in pairs.values())
+    if gaps or unresolved:
+        notes.append(f'gaps={gaps} unresolved={unresolved}')
+    if pairs:
+        age = time.time() - max(p['last'] for p in pairs.values())
+        notes.append(f'feed {age / 60:.0f}m ago' if age < 5400 else f'feed {age / 3600:.1f}h ago')
+    return {
+        'name': 'fx-lab',
+        'services': out['services'],
+        'equity': None,
+        'day_pnl': None,
+        'total_pnl': None,
+        'open': None,
+        'closed': sum(p['decisions'] for p in pairs.values()) or None,
+        'win': '—',
+        'notes': ' '.join(n for n in notes if n),
+    }
+
+
 def main():
-    bots = [alps(), oracle_rh(), oracle_fx(), dt()]
+    bots = [alps(), oracle_rh(), oracle_fx(), dt(), fx_lab()]
     cols = ['bot', 'status', 'equity', 'day P&L', 'total P&L', 'open', 'closed', 'win%', 'notes']
     rows = []
     for b in bots:

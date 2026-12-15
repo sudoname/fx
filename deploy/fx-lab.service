@@ -1,0 +1,21 @@
+[Unit]
+Description=FX forward lab shadow collector (no orders)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fxbot
+Group=fxbot
+WorkingDirectory=/var/www/fx
+EnvironmentFile=/var/www/fx/.env
+ExecStart=/var/lib/fx-lab/venv/bin/python -u run_fx_lab.py /var/lib/fx-lab/data --mode watch --practice-ledger /var/www/fx/state
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/fx-lab/data
+
+[Install]
+WantedBy=multi-user.target
